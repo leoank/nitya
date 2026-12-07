@@ -23,7 +23,7 @@ done ones. The project page's *Progress* lists this phase on one line.
 
 - [x] 1. Channel engine: drivers, opaque cursors, sync stages, stale-job recovery, polling (ADR-0003, @twenty-crm); ADR-0017: only with consent to `tokens` and the class, every minute, `nitya-node sync now`; no driver yet
 - [x] 2. Google Calendar driver, two-way, with the contract from [[EXP-20261123-bhfzfs]]; ADR-0018: signed in from a node, a channel per calendar, `nitya-node events` to change them; sync tokens, 410 and If-Match checked by [[EXP-20261127-mqzh92]]; the owner's sign-in run on the tailnet passed on 2026-12-07
-- [ ] 3. Microsoft Graph calendar driver, two-way
+- [ ] 3. Microsoft Graph calendar driver, two-way; ADR-0019: as Google's (signed in from a node, a channel per calendar), over a window from a year back to two years ahead, events with attendees not written; the delta, ETags and token rotation checked by [[EXP-20261207-jkq0yd]]; open until the owner's sign-in on the tailnet
 - [ ] 4. CalDAV driver, two-way
 - [ ] 5. Free/busy across all calendars (needed by polls)
 - [ ] 6. Tasks: create, due dates, reminders, linked to an event or a message
