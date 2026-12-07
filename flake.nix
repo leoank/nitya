@@ -55,9 +55,15 @@
             };
             vendorHash = "sha256-1Y21dNgCNMfVQvZN6k66GHvgdZo8lle5J8B5UES2Ryg=";
             env.CGO_ENABLED = "1";
-            # The network map cache off (the file says why).
+            # The network map cache off (the file says why). tsnet's user log (its start-up
+            # lines, a login URL) goes where the backend's log goes, the file nitya names,
+            # not to the terminal of every nitya-node command.
             postPatch = ''
               cp ${./nix/libtailscale-no-netmap-cache.go} nitya_no_netmap_cache.go
+              substituteInPlace tailscale.go \
+                --replace-fail 's.s.Logf = logger.Discard' 's.s.Logf = logger.Discard; s.s.UserLogf = logger.Discard' \
+                --replace-fail 's.s.Logf = func(format string, args ...any) {' 's.s.UserLogf = func(format string, args ...any) { fmt.Fprintf(f, format+"\n", args...) }
+              s.s.Logf = func(format string, args ...any) {'
             '';
             # A `package main` with cgo exports, built as a c-archive.
             buildPhase = ''
