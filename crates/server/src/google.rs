@@ -485,18 +485,17 @@ impl When {
     }
 }
 
-/// Google's `{date}` or `{dateTime, timeZone}`: in its zone when it names one, else UTC.
+/// Google's `{date}` or `{dateTime, timeZone}`: in its zone when it names an IANA one,
+/// else UTC. Google also names zones such as `GMT+05:30` (seen on the owner's primary
+/// calendar, 2026-12-07); `dateTime` carries the offset, so the instant is kept in UTC.
 fn g_when(t: &Value) -> Result<When, String> {
     if let Some(d) = t.get("date").and_then(Value::as_str) {
         return NaiveDate::parse_from_str(d, "%Y-%m-%d").map(When::Date).map_err(|e| format!("{d}: {e}"));
     }
     let s = t.get("dateTime").and_then(Value::as_str).ok_or("a time with neither date nor dateTime")?;
     let at = DateTime::parse_from_rfc3339(s).map_err(|e| format!("{s}: {e}"))?;
-    match t.get("timeZone").and_then(Value::as_str).filter(|z| *z != "UTC" && *z != "Etc/UTC") {
-        Some(z) => {
-            let tz: Tz = z.parse().map_err(|_| format!("Google named an unknown zone {z}"))?;
-            Ok(When::Zoned(at.with_timezone(&tz).naive_local(), z.to_string()))
-        }
+    match t.get("timeZone").and_then(Value::as_str).filter(|z| *z != "UTC" && *z != "Etc/UTC").and_then(|z| z.parse::<Tz>().ok().map(|tz| (z, tz))) {
+        Some((z, tz)) => Ok(When::Zoned(at.with_timezone(&tz).naive_local(), z.to_string())),
         None => Ok(When::Utc(at.with_timezone(&Utc))),
     }
 }
@@ -854,6 +853,11 @@ mod tests {
         u["start"] = json!({ "dateTime": "2027-03-10T09:00:00Z" });
         u["end"] = json!({ "dateTime": "2027-03-10T10:00:00Z" });
         assert!(to_ical(&u, None).unwrap().contains("DTSTART:20270310T090000Z"));
+        // a zone Google names that is not an IANA one: the instant, in UTC
+        let mut o = ev("o");
+        o["start"] = json!({ "dateTime": "2027-03-10T14:30:00+05:30", "timeZone": "GMT+05:30" });
+        o["end"] = json!({ "dateTime": "2027-03-10T15:30:00+05:30", "timeZone": "GMT+05:30" });
+        assert!(to_ical(&o, None).unwrap().contains("DTSTART:20270310T090000Z\r\nDTEND:20270310T100000Z"));
         let stub = json!({ "id": "s_1", "status": "cancelled", "recurringEventId": "s", "originalStartTime": { "dateTime": "2027-03-31T09:00:00+01:00", "timeZone": "Europe/London" } });
         let ics = to_ical(&stub, Some("s@google.com")).unwrap();
         assert!(ics.contains("UID:s@google.com\r\n"));
