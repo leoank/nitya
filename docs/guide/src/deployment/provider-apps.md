@@ -124,9 +124,14 @@ The Microsoft client id is not a secret; the server takes it as `microsoftClient
 `google_manual_steps` prints these with your project's link. In the Google Auth Platform
 of the project:
 
-1. **Branding**: app name `nitya`, your address as support and developer contact.
+1. **Branding**: app name `nitya`, your address as support and developer contact; under
+   *App domain*, the home page `https://leoank.github.io/nitya/` and the privacy policy
+   `https://leoank.github.io/nitya/privacy.html`, and `leoank.github.io` under
+   *Authorized domains*. Google asks for these before it publishes the app.
 2. **Audience**: External, then **Publish app** so its status is *In production*. A client
-   left in *Testing* gets refresh tokens that expire after seven days.
+   left in *Testing* gets refresh tokens that expire after seven days (the token probe
+   saw it: [[EXP-20261123-bhfz49]]). Published but unverified, it works for at most 100
+   users over the project's life, with Google's warning on the consent page.
 3. **Data access**: add the scopes `https://www.googleapis.com/auth/calendar` and
    `https://www.googleapis.com/auth/gmail.modify`.
 4. **Clients**: create a client of type **Desktop app** named `nitya` and download its

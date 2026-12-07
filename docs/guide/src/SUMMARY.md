@@ -6,6 +6,7 @@
 
 - [How it works](how-it-works.md)
 - [Where it stands](status.md)
+- [Privacy](privacy.md)
 
 # Using nitya
 
