@@ -124,19 +124,6 @@ fn joined(dir: &Path) -> bool {
     dir.join("tailscaled.state").exists()
 }
 
-/// Removes the network map tsnet cached on disk (`profile-data/*/netmap-cache`), when the
-/// tailnet grants `cache-network-maps`. That cache holds no peers, and a start that loads it
-/// waits on a map poll the coordination server did not answer within a minute for about half
-/// of rogue's node starts on 2026-12-07; a start without it had every peer within seconds.
-/// `TS_USE_CACHED_NETMAP=false` would do the same, but Go reads the environment when the
-/// library loads, before this code runs.
-fn forget_cached_netmap(dir: &Path) {
-    let Ok(profiles) = std::fs::read_dir(dir.join("profile-data")) else { return };
-    for p in profiles.flatten() {
-        let _ = std::fs::remove_dir_all(p.path().join("netmap-cache"));
-    }
-}
-
 /// How long a dial waits for a name to resolve after a start from saved state.
 pub const RESOLVE_WAIT: std::time::Duration = std::time::Duration::from_secs(15);
 
@@ -162,7 +149,6 @@ impl Tailnet {
                 opts.dir.display()
             ),
         };
-        forget_cached_netmap(&opts.dir);
         // tsnet logs a lot; it goes to a file beside its state, not to ours.
         let log = std::fs::OpenOptions::new()
             .create(true)
@@ -458,19 +444,6 @@ mod tests {
         .await
         .unwrap_err();
         assert!(format!("{err:#}").contains("no auth key"), "{err:#}");
-    }
-
-    #[test]
-    fn the_cached_network_map_is_forgotten_and_the_rest_of_the_state_kept() {
-        let dir = tempfile::tempdir().unwrap();
-        let profile = dir.path().join("profile-data/039d");
-        std::fs::create_dir_all(profile.join("netmap-cache")).unwrap();
-        std::fs::write(profile.join("netmap-cache/73656c66"), "self").unwrap();
-        std::fs::write(dir.path().join("tailscaled.state"), "{}").unwrap();
-        forget_cached_netmap(dir.path());
-        assert!(!profile.join("netmap-cache").exists());
-        assert!(profile.exists() && dir.path().join("tailscaled.state").exists());
-        forget_cached_netmap(&dir.path().join("never-started"));
     }
 
     /// Against Tailscale's control plane, so not in the default run: a join whose key the
