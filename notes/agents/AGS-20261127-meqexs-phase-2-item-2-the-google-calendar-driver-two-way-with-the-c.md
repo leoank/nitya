@@ -6,10 +6,10 @@ title: "phase 2 item 2: the Google Calendar driver, two-way, with the contract f
 model: claude-opus-5-5
 harness: claude-code
 started: 2026-11-27T18:37+00:00
-finished: null
+finished: 2026-12-07T16:49+00:00
 created_entities: [EXP-20261127-mqzh92, RUN-20261127-mr3rsk]
 edited_entities: [PHS-20261123-bhen6w, PRJ-0001]
-outcome: pending          # done | failed | aborted | pending
+outcome: done             # done | failed | aborted | pending
 created: 2026-11-27
 author: agent:claude
 ---
@@ -42,3 +42,11 @@ account reaches the server and events change in nitya, which the owner settled f
   run by hand: insert, edit, stale edit refused, series, moved occurrence across the clock
   change, incremental, delete); on the leoank tailnet everything but the browser sign-in,
   which the owner runs.
+- 2026-12-07: the owner's sign-in run first failed after the sync: nitya-node could not
+  find its server on about half of its starts. tsnet's on-disk network map cache, used
+  since the tailnet grants `cache-network-maps`, holds no peers, and a start that loaded
+  it waited on a map poll that never came; other starts hung in tsnet.Up's serve-config
+  reset. Forgetting the cache before a start (39bfa01) ended the first, not the second;
+  building libtailscale with `TS_USE_CACHED_NETMAP=false` (759a137) ended both, 20 of 20
+  starts. The owner's run then passed: sign-in, a channel for the test calendar, sync, an
+  event added, retitled and deleted at Google, every step in the audit log.
