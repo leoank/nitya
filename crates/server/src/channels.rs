@@ -1,4 +1,4 @@
-//! The `nitya.v1.Channels` service (ADR-0017, ADR-0018): a device lists its account's
+//! The `nitya.v1.Channels` service (ADR-0017, ADR-0018, ADR-0019): a device lists its account's
 //! channels and syncs them now; signs a provider account in and makes channels of its
 //! calendars; reads a channel's items, sealed, and writes its changes to one. Every call
 //! goes through the guard (Cedar, then the audit log).
@@ -22,15 +22,61 @@ use tonic::{Request, Response, Status};
 use crate::audit::guard;
 use crate::ca::{Ca, actor};
 use crate::devices::caller;
-use crate::google::{self, Google};
+use crate::google::{self, Calendar, Google};
+use crate::microsoft::{self, Microsoft};
 use crate::policy::{Policy, Resource};
 use crate::sync::{self, Engine};
 
 /// How long a sign-in's tokens wait in memory for the calendars to be chosen.
 const SIGN_IN_SECS: i64 = 600;
 
+/// A provider whose accounts a node signs in (RFC 8252: a loopback redirect and PKCE),
+/// each of their calendars a channel.
+#[tonic::async_trait]
+pub trait Account: Send + Sync {
+    fn auth_url(&self, redirect_uri: &str, code_challenge: &str, state: &str) -> String;
+    /// The refresh token the sign-in's code is worth.
+    async fn exchange(&self, code: &str, verifier: &str, redirect_uri: &str) -> anyhow::Result<String>;
+    async fn calendars(&self, refresh_token: &str) -> anyhow::Result<Vec<Calendar>>;
+    /// The credential of the channel of one calendar.
+    fn credential(&self, refresh_token: &str, calendar_id: &str) -> Vec<u8>;
+}
+
+#[tonic::async_trait]
+impl Account for Google {
+    fn auth_url(&self, redirect_uri: &str, code_challenge: &str, state: &str) -> String {
+        Google::auth_url(self, redirect_uri, code_challenge, state)
+    }
+    async fn exchange(&self, code: &str, verifier: &str, redirect_uri: &str) -> anyhow::Result<String> {
+        Google::exchange(self, code, verifier, redirect_uri).await
+    }
+    async fn calendars(&self, refresh_token: &str) -> anyhow::Result<Vec<Calendar>> {
+        Google::calendars(self, refresh_token).await
+    }
+    fn credential(&self, refresh_token: &str, calendar_id: &str) -> Vec<u8> {
+        google::credential(refresh_token, calendar_id)
+    }
+}
+
+#[tonic::async_trait]
+impl Account for Microsoft {
+    fn auth_url(&self, redirect_uri: &str, code_challenge: &str, state: &str) -> String {
+        Microsoft::auth_url(self, redirect_uri, code_challenge, state)
+    }
+    async fn exchange(&self, code: &str, verifier: &str, redirect_uri: &str) -> anyhow::Result<String> {
+        Microsoft::exchange(self, code, verifier, redirect_uri).await
+    }
+    async fn calendars(&self, refresh_token: &str) -> anyhow::Result<Vec<Calendar>> {
+        Microsoft::calendars(self, refresh_token).await
+    }
+    fn credential(&self, refresh_token: &str, calendar_id: &str) -> Vec<u8> {
+        microsoft::credential(refresh_token, calendar_id)
+    }
+}
+
 /// An account signed in, not yet made into channels.
 struct SignedIn {
+    provider: String,
     account: String,
     refresh_token: String,
     calendars: Vec<String>,
@@ -42,20 +88,23 @@ pub struct Service {
     pub policy: Arc<Policy>,
     pub engine: Arc<Engine>,
     pub delegate: Arc<Delegate>,
-    pub google: Option<Arc<Google>>,
+    /// The providers the server signs accounts in with, by name.
+    pub accounts: HashMap<String, Arc<dyn Account>>,
     signed_in: Mutex<HashMap<String, SignedIn>>,
 }
 
 impl Service {
-    pub fn new(ca: Arc<Ca>, policy: Arc<Policy>, engine: Arc<Engine>, delegate: Arc<Delegate>, google: Option<Arc<Google>>) -> Service {
-        Service { ca, policy, engine, delegate, google, signed_in: Mutex::new(HashMap::new()) }
+    pub fn new(ca: Arc<Ca>, policy: Arc<Policy>, engine: Arc<Engine>, delegate: Arc<Delegate>, accounts: HashMap<String, Arc<dyn Account>>) -> Service {
+        Service { ca, policy, engine, delegate, accounts, signed_in: Mutex::new(HashMap::new()) }
     }
 
-    fn google(&self, provider: &str) -> Result<&Google, Status> {
-        if provider != google::PROVIDER {
-            return Err(Status::invalid_argument(format!("no sign-in for {provider}: google only, for now")));
-        }
-        self.google.as_deref().ok_or_else(|| Status::failed_precondition("the server has no Google client: start it with --google-client"))
+    fn account(&self, provider: &str) -> Result<&dyn Account, Status> {
+        let hint = match provider {
+            google::PROVIDER => "start it with --google-client",
+            microsoft::PROVIDER => "start it with --microsoft-client-id",
+            _ => return Err(Status::invalid_argument(format!("no sign-in for {provider}: google or microsoft"))),
+        };
+        self.accounts.get(provider).map(|a| a.as_ref()).ok_or_else(|| Status::failed_precondition(format!("the server cannot sign {provider} accounts in: {hint}")))
     }
 
     /// The caller's channel `id`, or not found.
@@ -137,7 +186,7 @@ impl Channels for Service {
         let body = req.get_ref().encode_to_vec();
         let c = self.ca.authorize(req.metadata(), "nitya.v1.Channels/SignIn", &body, &node, dev::now())?;
         let r = req.into_inner();
-        let g = self.google(&r.provider)?;
+        let g = self.account(&r.provider)?;
         guard(&self.ca, &self.policy, &c, "channels.add", Resource::Channels { user: c.account.clone() }, &format!("{}: sign-in", r.provider))?;
         Ok(Response::new(SignInResponse { url: g.auth_url(&r.redirect_uri, &r.code_challenge, &r.state) }))
     }
@@ -147,19 +196,19 @@ impl Channels for Service {
         let body = req.get_ref().encode_to_vec();
         let c = self.ca.authorize(req.metadata(), "nitya.v1.Channels/Exchange", &body, &node, dev::now())?;
         let r = req.into_inner();
-        let g = self.google(&r.provider)?;
+        let g = self.account(&r.provider)?;
         guard(&self.ca, &self.policy, &c, "channels.add", Resource::Channels { user: c.account.clone() }, &format!("{}: exchange", r.provider))?;
         let refresh = g.exchange(&r.code, &r.code_verifier, &r.redirect_uri).await.map_err(|e| Status::permission_denied(format!("{e:#}")))?;
         let cals = g.calendars(&refresh).await.map_err(|e| Status::unavailable(format!("listing the calendars: {e:#}")))?;
         let have: HashMap<String, i64> =
-            self.ca.store().channels(&c.account).map_err(internal)?.into_iter().filter(|ch| ch.provider == google::PROVIDER).map(|ch| (ch.name, ch.id)).collect();
+            self.ca.store().channels(&c.account).map_err(internal)?.into_iter().filter(|ch| ch.provider == r.provider).map(|ch| (ch.name, ch.id)).collect();
         let mut h = [0u8; 16];
         rand::thread_rng().fill_bytes(&mut h);
         let handle: String = h.iter().map(|b| format!("{b:02x}")).collect();
         let now = dev::now();
         let mut pending = self.signed_in.lock().expect("not poisoned");
         pending.retain(|_, s| s.expires > now);
-        pending.insert(handle.clone(), SignedIn { account: c.account.clone(), refresh_token: refresh, calendars: cals.iter().map(|k| k.id.clone()).collect(), expires: now + SIGN_IN_SECS });
+        pending.insert(handle.clone(), SignedIn { provider: r.provider.clone(), account: c.account.clone(), refresh_token: refresh, calendars: cals.iter().map(|k| k.id.clone()).collect(), expires: now + SIGN_IN_SECS });
         let calendars = cals
             .into_iter()
             .map(|k| CalendarInfo { channel_id: have.get(&k.id).copied().unwrap_or(0), id: k.id, summary: k.summary, primary: k.primary, role: k.role })
@@ -172,7 +221,6 @@ impl Channels for Service {
         let body = req.get_ref().encode_to_vec();
         let c = self.ca.authorize(req.metadata(), "nitya.v1.Channels/Add", &body, &node, dev::now())?;
         let r = req.into_inner();
-        guard(&self.ca, &self.policy, &c, "channels.add", Resource::Channels { user: c.account.clone() }, &format!("google: {} calendar(s)", r.calendar_ids.len()))?;
         let now = dev::now();
         let s = {
             let mut pending = self.signed_in.lock().expect("not poisoned");
@@ -181,13 +229,15 @@ impl Channels for Service {
                 _ => return Err(Status::failed_precondition("no such sign-in, or it expired: sign in again")),
             }
         };
+        guard(&self.ca, &self.policy, &c, "channels.add", Resource::Channels { user: c.account.clone() }, &format!("{}: {} calendar(s)", s.provider, r.calendar_ids.len()))?;
+        let provider = self.account(&s.provider)?;
         let mut channels = Vec::new();
         for id in &r.calendar_ids {
             if !s.calendars.contains(id) {
                 return Err(Status::invalid_argument(format!("{id} is not a calendar of the account signed in")));
             }
-            let cred = google::credential(&s.refresh_token, id);
-            let ch = sync::add_channel(&self.ca, &self.delegate, &c.account, google::PROVIDER, "calendar", id, &cred, now).map_err(|e| Status::failed_precondition(format!("{e:#}")))?;
+            let cred = provider.credential(&s.refresh_token, id);
+            let ch = sync::add_channel(&self.ca, &self.delegate, &c.account, &s.provider, "calendar", id, &cred, now).map_err(|e| Status::failed_precondition(format!("{e:#}")))?;
             channels.push(info(self.ca.store().channel_by_id(ch).map_err(internal)?.ok_or_else(|| Status::internal("the channel just made"))?));
         }
         Ok(Response::new(AddResponse { channels }))

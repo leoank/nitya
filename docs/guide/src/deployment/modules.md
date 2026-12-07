@@ -18,6 +18,7 @@ files there.
     authKeyFile = config.age.secrets.nityaServerTsAuthKey.path;
     delegateKeyFile = config.age.secrets.nityaDelegateKey.path;
     googleClientFile = config.age.secrets.nityaGoogleClient.path;
+    microsoftClientId = "<the app registration's client id>";  # not a secret
     # pollSeconds = 60;                     # how often each channel syncs
   };
   age.secrets.nityaServerTsAuthKey.rekeyFile = ./secrets/tailnet-authkey.age;
@@ -49,6 +50,11 @@ files there.
   [Provider sign-in apps](provider-apps.md). With it the server syncs Google calendars,
   and your nodes sign Google accounts in ([Channels and sync](../using/sync.md#connecting-a-google-account)).
   The accounts' tokens are kept in the server's store, not in agenix.
+- **The Microsoft client id** is the app registration's, from
+  [Provider sign-in apps](provider-apps.md#4-read-the-outputs). It is a public client, so
+  the id is a plain option, not a secret. With it the server syncs Microsoft 365 and
+  Outlook.com calendars, and your nodes sign Microsoft accounts in
+  ([Channels and sync](../using/sync.md#connecting-a-microsoft-account)).
 - The secrets reach the service as systemd credentials. The service user can't read
   them where agenix keeps them, and their paths never appear on its command line.
 

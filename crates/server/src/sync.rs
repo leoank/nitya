@@ -102,6 +102,11 @@ pub trait Driver: Send + Sync {
     async fn push(&self, credential: &[u8], w: &Write) -> Result<Change, PushError>;
     /// Why the provider could not hold `data`, before it is queued.
     fn check(&self, data: &[u8]) -> Result<(), String>;
+    /// The credential as the provider last rotated it, when it is newer than `credential`:
+    /// a write can rotate it as well as a fetch (Microsoft, EXP-20261207-jkq0yd).
+    fn rotated(&self, _credential: &[u8]) -> Option<Vec<u8>> {
+        None
+    }
 }
 
 /// What one run did.
@@ -253,6 +258,9 @@ impl Engine {
             }
         };
         let mut credential = credential.to_vec();
+        // A rotated credential is stored before anything else: one that is lost can lock
+        // the channel out.
+        let keep = |new: &[u8]| self.delegate.seal_item(&c.account, &keys, "tokens", &credential_ref(c.id), new).and_then(|s| self.ca.store().set_credential(c.id, &s.encode_to_vec(), now));
         // Devices' changes first, so the fetch brings back what the provider made of them.
         let queue = match self.ca.store().pending(c.id) {
             Ok(q) => q,
@@ -276,6 +284,13 @@ impl Engine {
                     let o = stop(&mut r, FAILED, format!("writing a change: {m}"), now + self.backoff(c.failures), c.failures + 1);
                     return (r, o);
                 }
+            }
+            if let Some(new) = driver.rotated(&credential) {
+                if let Err(e) = keep(&new) {
+                    let o = stop(&mut r, FAILED, format!("keeping the rotated credential: {e:#}"), now + self.backoff(c.failures), c.failures + 1);
+                    return (r, o);
+                }
+                credential = new;
             }
         }
         // What the provider sends again unchanged (a series re-sent for one changed
@@ -314,15 +329,12 @@ impl Engine {
                     return (r, o);
                 }
             };
-            if let Some(new) = &page.credential {
-                // Stored before anything else: a rotated token that is lost locks the
-                // channel out.
-                let sealed = self.delegate.seal_item(&c.account, &keys, "tokens", &credential_ref(c.id), new);
-                if let Err(e) = sealed.and_then(|s| self.ca.store().set_credential(c.id, &s.encode_to_vec(), now)) {
+            if let Some(new) = page.credential.clone().or_else(|| driver.rotated(&credential)) {
+                if let Err(e) = keep(&new) {
                     let o = stop(&mut r, FAILED, format!("keeping the rotated credential: {e:#}"), now + self.backoff(c.failures), c.failures + 1);
                     return (r, o);
                 }
-                credential = new.clone();
+                credential = new;
             }
             let mut items = Vec::new();
             for ch in &page.changes {
@@ -457,6 +469,8 @@ mod tests {
         asked: Mutex<Vec<Asked>>,
         pushes: Mutex<Vec<Result<Change, PushError>>>,
         written: Mutex<Vec<Write>>,
+        /// What a write rotates the credential to.
+        rotation: Mutex<Option<Vec<u8>>>,
     }
 
     #[tonic::async_trait]
@@ -474,6 +488,10 @@ mod tests {
 
         fn check(&self, _: &[u8]) -> Result<(), String> {
             Ok(())
+        }
+
+        fn rotated(&self, credential: &[u8]) -> Option<Vec<u8>> {
+            self.rotation.lock().unwrap().clone().filter(|r| r != credential)
         }
     }
 
@@ -648,6 +666,21 @@ mod tests {
         assert_eq!(f.fake.asked.lock().unwrap()[1].0, b"token-2");
         let c = f.ca.store().channel_by_id(ch).unwrap().unwrap();
         assert!(!String::from_utf8_lossy(&c.credential.unwrap()).contains("token-2"));
+    }
+
+    #[tokio::test]
+    async fn a_credential_rotated_by_a_write_is_kept_and_fetches_use_it() {
+        let f = fixture(&["tokens", "calendar"]);
+        let ch = channel(&f);
+        queue(&f, ch, None, b"NEW");
+        *f.fake.pushes.lock().unwrap() = vec![Ok(up("n", "NEW"))];
+        *f.fake.rotation.lock().unwrap() = Some(b"token-2".to_vec());
+        f.engine.sync_channel(ch, T).await.unwrap();
+        assert_eq!(f.fake.asked.lock().unwrap()[0].0, b"token-2", "the fetch after the write");
+        // kept: the next run starts from it, though the driver forgot it
+        *f.fake.rotation.lock().unwrap() = None;
+        f.engine.sync_channel(ch, T + 60).await.unwrap();
+        assert_eq!(f.fake.asked.lock().unwrap()[1].0, b"token-2");
     }
 
     #[tokio::test]

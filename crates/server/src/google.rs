@@ -108,7 +108,7 @@ pub fn credential(refresh_token: &str, calendar_id: &str) -> Vec<u8> {
     json!({ "refresh_token": refresh_token, "calendar_id": calendar_id }).to_string().into_bytes()
 }
 
-fn form(pairs: &[(&str, &str)]) -> String {
+pub(crate) fn form(pairs: &[(&str, &str)]) -> String {
     let mut u = Url::parse("http://x/").expect("a URL");
     u.query_pairs_mut().extend_pairs(pairs);
     u.query().unwrap_or_default().to_string()
@@ -123,8 +123,8 @@ fn url(path: &[&str], query: &[(&str, &str)]) -> String {
     u.to_string()
 }
 
-/// Google's error message in an error body, or the body.
-fn message(body: &str) -> String {
+/// The error message in a Google or Microsoft error body, or the body.
+pub(crate) fn message(body: &str) -> String {
     serde_json::from_str::<Value>(body)
         .ok()
         .and_then(|v| v.pointer("/error/message").and_then(Value::as_str).map(str::to_string).or_else(|| v.get("error_description").and_then(Value::as_str).map(str::to_string)))
@@ -305,7 +305,7 @@ impl Google {
     }
 }
 
-fn str_of(v: &Value, k: &str) -> String {
+pub(crate) fn str_of(v: &Value, k: &str) -> String {
     v.get(k).and_then(Value::as_str).unwrap_or_default().to_string()
 }
 
@@ -427,14 +427,14 @@ impl Driver for Google {
 
 /// A DTSTART-like value.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum When {
+pub(crate) enum When {
     Date(NaiveDate),
     Utc(DateTime<Utc>),
     Zoned(NaiveDateTime, String),
 }
 
 impl When {
-    fn of(p: &Prop) -> Result<When, String> {
+    pub(crate) fn of(p: &Prop) -> Result<When, String> {
         let v = p.value.trim();
         if p.param("VALUE") == Some("DATE") || v.len() == 8 {
             return NaiveDate::parse_from_str(v, "%Y%m%d").map(When::Date).map_err(|_| format!("{}: {v} is not a date", p.name));
@@ -449,14 +449,14 @@ impl When {
         }
         match p.param("TZID") {
             Some(z) => {
-                z.parse::<Tz>().map_err(|_| format!("{}: Google knows only IANA zones, not {z}", p.name))?;
+                z.parse::<Tz>().map_err(|_| format!("{}: only IANA zones are known, not {z}", p.name))?;
                 Ok(When::Zoned(t, z.to_string()))
             }
-            None => Err(format!("{}: Google has no floating time; give it a TZID or a UTC time", p.name)),
+            None => Err(format!("{}: no floating time at the provider; give it a TZID or a UTC time", p.name)),
         }
     }
 
-    fn prop(&self, name: &str) -> String {
+    pub(crate) fn prop(&self, name: &str) -> String {
         match self {
             When::Date(d) => format!("{name};VALUE=DATE:{}", d.format("%Y%m%d")),
             When::Utc(t) => format!("{name}:{}", t.format("%Y%m%dT%H%M%SZ")),
@@ -473,7 +473,7 @@ impl When {
     }
 
     /// The instant it names; a date's midnight in UTC.
-    fn instant(&self) -> Result<DateTime<Utc>, String> {
+    pub(crate) fn instant(&self) -> Result<DateTime<Utc>, String> {
         match self {
             When::Date(d) => Ok(Utc.from_utc_datetime(&d.and_hms_opt(0, 0, 0).expect("midnight"))),
             When::Utc(t) => Ok(*t),
@@ -501,8 +501,8 @@ fn g_when(t: &Value) -> Result<When, String> {
 }
 
 /// `-PT15M`, `-P1D`, `-PT1H30M`: minutes before the start.
-fn trigger_minutes(t: &str) -> Result<i64, String> {
-    let bad = || format!("alarm trigger {t}: Google holds only a time before the start");
+pub(crate) fn trigger_minutes(t: &str) -> Result<i64, String> {
+    let bad = || format!("alarm trigger {t}: the provider holds only a time before the start");
     let rest = t.strip_prefix("-P").ok_or_else(bad)?;
     let (mut total, mut num, mut in_time) = (0i64, String::new(), false);
     for ch in rest.chars() {
@@ -529,7 +529,7 @@ fn trigger_minutes(t: &str) -> Result<i64, String> {
     Ok(total)
 }
 
-fn minutes_trigger(m: i64) -> String {
+pub(crate) fn minutes_trigger(m: i64) -> String {
     if m == 0 {
         "-PT0M".into()
     } else if m % 1440 == 0 {

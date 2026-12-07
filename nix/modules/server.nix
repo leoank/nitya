@@ -87,6 +87,19 @@ in
       '';
     };
 
+    microsoftClientId = lib.mkOption {
+      type = lib.types.nullOr lib.types.str;
+      default = null;
+      example = "00000000-0000-0000-0000-000000000000";
+      description = ''
+        The Entra app registration's client id (ADR-0009, ADR-0019): `nix run
+        .#nitya-oauth.terraform -- output -raw microsoft_client_id`. A public client, so not
+        a secret. With it the server syncs Microsoft 365 and Outlook.com calendars and nodes
+        sign Microsoft accounts in; the accounts' tokens live in the server's store, sealed
+        under the owner's `tokens` key.
+      '';
+    };
+
     pollSeconds = lib.mkOption {
       type = lib.types.ints.positive;
       default = 60;
@@ -137,6 +150,10 @@ in
             (toString cfg.pollSeconds)
           ]
           ++ lib.concatMap (c: [ c.flag "%d/${c.name}" ]) creds
+          ++ lib.optionals (cfg.microsoftClientId != null) [
+            "--microsoft-client-id"
+            (lib.escapeShellArg cfg.microsoftClientId)
+          ]
           ++ map lib.escapeShellArg cfg.extraArgs
         );
         LoadCredential = map (c: "${c.name}:${c.file}") creds;

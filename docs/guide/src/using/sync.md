@@ -5,7 +5,8 @@ Google account. The server keeps each channel in sync on its own, every minute, 
 can make it sync at once. You read and change a channel's events from any of your
 devices, and the server writes your changes back to the provider.
 
-Google calendars can be connected now; Microsoft and CalDAV come next.
+Google and Microsoft calendars (Microsoft 365 and Outlook.com) can be connected now;
+CalDAV comes next.
 
 ## What the server needs from you
 
@@ -54,6 +55,27 @@ URL names (`ssh -L <port>:127.0.0.1:<port>`).
 If Google stops accepting the sign-in (you removed nitya from your Google account, or
 changed its password), the channel waits in `needs_auth`. Run `channels add google` again
 and choose the same calendar: it gets the new sign-in and syncs again.
+
+## Connecting a Microsoft account
+
+The server needs the client id of nitya's Microsoft app registration
+(`--microsoft-client-id`, or `microsoftClientId` in the [module](../deployment/modules.md);
+see [Provider sign-in apps](../deployment/provider-apps.md)). It isn't a secret. Then, as
+for Google:
+
+```sh
+nitya-node channels add microsoft
+```
+
+Microsoft's sign-in page opens; choose the account (a Microsoft 365 work or school
+account, or a personal Outlook.com one) and allow nitya to read and write its calendars.
+The account's calendars are listed, and each one you choose becomes a channel. With
+`--no-browser`, Microsoft sends the browser back to `http://localhost:<port>/`, so open
+the URL on the machine running `nitya-node`, or forward that port.
+
+A Microsoft channel follows changes only over a window, from a year back to two years
+ahead; the window moves on every 30 days. Events wholly outside it aren't in nitya; a
+series is, if any of it reaches into the window.
 
 ## Seeing where each channel stands
 
@@ -106,7 +128,13 @@ Two kinds of change are refused rather than written:
 - **What the provider can't hold** is refused before anything is sent. For Google: a time
   without a time zone (floating time), `RECURRENCE-ID;RANGE=THISANDFUTURE`, more than one
   event in a file (write each occurrence's change on its own), a time zone name that
-  isn't an IANA one, `DURATION` instead of `DTEND`, an alarm after the start.
+  isn't an IANA one, `DURATION` instead of `DTEND`, an alarm after the start. For
+  Microsoft, the same and also: an event with attendees (Microsoft would send them
+  invitations, which nitya doesn't do yet), `RDATE`, a repeat rule Microsoft's patterns
+  can't express, more than one alarm, and properties Microsoft has no field for (`URL`,
+  `ATTACH`, `X-` properties, `PRIORITY`). A moved or changed occurrence of a Microsoft
+  series can't be put back as it was: edit it back, or cancel it with
+  `STATUS:CANCELLED`.
 - **A change to an event that changed at the provider** since your device read it is
   refused as a conflict, so it never overwrites the other change. It stays listed under
   `events 1` as refused, with the reason; sync, then edit the event again.
@@ -114,16 +142,25 @@ Two kinds of change are refused rather than written:
 If the provider can't be reached, the change waits (`queued`) and the next sync writes
 it. Changes are written without sending invitations or updates to attendees.
 
+Microsoft gives every new event its own UID, so the event you add comes back with
+Microsoft's. After you change an event's description, Microsoft changes the event once
+more by itself a second later; another edit before the next sync is then refused as a
+conflict: sync, then edit.
+
 ## What a sync keeps
 
 Each event is kept as iCalendar, sealed under the channel's data key and bound to its
 channel and its id at the provider. For Google, the event is translated as
 [[EXP-20261123-bhfzfs]] found Google keeps it: one event per Google event (a series, a
 changed occurrence, a cancelled occurrence), times in their own zone, and fields Google
-has no place for kept as Google's private extended properties. An event deleted at the
-provider is kept as a record that it was deleted, with no content. If the provider
+has no place for kept as Google's private extended properties. For Microsoft, as
+[[EXP-20261207-jkq0yd]] found Graph reports it: one event per single event, series and
+changed occurrence, with a series' cancelled occurrences as its `EXDATE`s, and times in
+the zone Microsoft names (a Windows zone name becomes its IANA one). An event deleted at
+the provider is kept as a record that it was deleted, with no content. If the provider
 forgets where a channel was, the server lists everything again; whatever the new listing
-no longer contains is marked deleted. Google does this now and then on its own.
+no longer contains is marked deleted. Google does this now and then on its own, and a
+Microsoft channel every 30 days, when its window moves.
 
 Every sync that changed something, or failed, is in the [audit log](audit.md) as
 `sync.run` by `system:sync-delegate`. A poll that found nothing new isn't logged.

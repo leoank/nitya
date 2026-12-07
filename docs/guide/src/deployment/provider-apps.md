@@ -116,7 +116,8 @@ nix run .#nitya-oauth.terraform -- output -raw microsoft_client_id
 nix run .#nitya-oauth.terraform -- output -raw google_manual_steps
 ```
 
-The Microsoft client id is not a secret; you pass it to `nitya-consent`.
+The Microsoft client id is not a secret; the server takes it as `microsoftClientId`
+([The server and node modules](modules.md)), and `nitya-consent` as `--client-id`.
 
 ## 5. Finish Google's side in the console
 

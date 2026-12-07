@@ -18,9 +18,9 @@
 //!                                 is new, hand back the new head
 //!
 //!   channels                      the account's provider channels and where each stands
-//!   channels add google [--no-browser]
-//!                                 sign a Google account in here, in the browser; choose
-//!                                 which of its calendars become channels
+//!   channels add google|microsoft [--no-browser]
+//!                                 sign a Google or Microsoft account in here, in the
+//!                                 browser; choose which of its calendars become channels
 //!   sync now [ID]                 sync channel ID (or every channel) at once
 //!   events CH                     channel CH's events, opened with the account's keys
 //!   events show CH ID | add CH FILE | edit CH ID [FILE] | delete CH ID
@@ -55,7 +55,7 @@ use nitya_tailnet::{AuthKey, Options, Tailnet};
 use prost::Message;
 use tonic::transport::Channel;
 
-const USAGE: &str = "usage: nitya-node --state-dir DIR --hostname NAME [--authkey-file F] [--server HOST:PORT] [--ephemeral] enroll CODE | whoami | audit verify [--all] | channels [add google [--no-browser]] | sync now [ID] | events CH [show CH ID | add CH FILE | edit CH ID [FILE] | delete CH ID] | keys (fingerprint | init | status | approve SERIAL FPR | recover | consent CLASS | withdraw CLASS)";
+const USAGE: &str = "usage: nitya-node --state-dir DIR --hostname NAME [--authkey-file F] [--server HOST:PORT] [--ephemeral] enroll CODE | whoami | audit verify [--all] | channels [add google|microsoft [--no-browser]] | sync now [ID] | events CH [show CH ID | add CH FILE | edit CH ID [FILE] | delete CH ID] | keys (fingerprint | init | status | approve SERIAL FPR | recover | consent CLASS | withdraw CLASS)";
 
 const HELP: &str = "\
 nitya-node: nitya's node on this machine, on its own tailnet identity, with a device key
@@ -72,10 +72,11 @@ Commands:
                                (--all: from the first entry), print the new entries, and
                                hand the server the head this device verified
   channels                     the account's provider channels: stage, last sync, last error
-  channels add google [--no-browser]
-                               sign a Google account in, in this machine's browser (or
-                               print the URL), and choose which of its calendars to sync,
-                               each a channel; needs `keys consent tokens`
+  channels add google|microsoft [--no-browser]
+                               sign a Google or Microsoft 365 / Outlook.com account in, in
+                               this machine's browser (or print the URL), and choose which
+                               of its calendars to sync, each a channel; needs
+                               `keys consent tokens`
   sync now [ID]                sync channel ID, or every channel of the account, now rather
                                than at the next poll; prints what each run did
   events CH                    channel CH's events: id, start, summary; opened here with
@@ -490,20 +491,23 @@ fn redirect(listener: std::net::TcpListener) -> Result<std::collections::HashMap
     }
 }
 
-/// Signs a Google account in through this machine's browser (RFC 8252: a loopback
-/// redirect and PKCE): the server holds the OAuth client, trades the code for the tokens
-/// and keeps them; nothing secret passes through here but the one-time code.
-async fn add_google(mut client: ChannelsClient<Channel>, device: &SigningKey, cert: &Cert, no_browser: bool) -> Result<()> {
+/// Signs a Google or Microsoft account in through this machine's browser (RFC 8252: a
+/// loopback redirect and PKCE): the server holds the OAuth client, trades the code for
+/// the tokens and keeps them; nothing secret passes through here but the one-time code.
+async fn add_account(mut client: ChannelsClient<Channel>, device: &SigningKey, cert: &Cert, provider: &str, no_browser: bool) -> Result<()> {
     use sha2::Digest;
     let call = Call { device: device.clone(), cert: cert.clone() };
+    let name = if provider == "microsoft" { "Microsoft" } else { "Google" };
     let listener = std::net::TcpListener::bind("127.0.0.1:0").context("listening on loopback for the sign-in's redirect")?;
-    let redirect_uri = format!("http://127.0.0.1:{}/", listener.local_addr()?.port());
+    // Microsoft's app registration takes `http://localhost` on any port, not 127.0.0.1.
+    let host = if provider == "microsoft" { "localhost" } else { "127.0.0.1" };
+    let redirect_uri = format!("http://{host}:{}/", listener.local_addr()?.port());
     let verifier = b64(&random(32));
     let challenge = b64(&sha2::Sha256::digest(verifier.as_bytes()));
     let state = b64(&random(16));
-    let req = SignInRequest { provider: "google".into(), redirect_uri: redirect_uri.clone(), code_challenge: challenge, state: state.clone() };
+    let req = SignInRequest { provider: provider.into(), redirect_uri: redirect_uri.clone(), code_challenge: challenge, state: state.clone() };
     let url = client.sign_in(call.req(req, "nitya.v1.Channels/SignIn")).await.context("starting the sign-in")?.into_inner().url;
-    eprintln!("nitya-node: sign in to Google in the browser:\n\n  {url}\n");
+    eprintln!("nitya-node: sign in to {name} in the browser:\n\n  {url}\n");
     if !no_browser {
         let opener = if cfg!(target_os = "macos") { "open" } else { "xdg-open" };
         if std::process::Command::new(opener).arg(&url).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().is_err() {
@@ -514,13 +518,13 @@ async fn add_google(mut client: ChannelsClient<Channel>, device: &SigningKey, ce
         .await
         .context("no sign-in within 10 minutes")???;
     if let Some(e) = q.get("error") {
-        bail!("Google did not sign the account in: {e}");
+        bail!("{name} did not sign the account in: {e}");
     }
     if q.get("state") != Some(&state) {
         bail!("the redirect's state is not this sign-in's: not using it");
     }
     let code = q.get("code").cloned().unwrap_or_default();
-    let req = ExchangeRequest { provider: "google".into(), code, code_verifier: verifier, redirect_uri };
+    let req = ExchangeRequest { provider: provider.into(), code, code_verifier: verifier, redirect_uri };
     let x = client.exchange(call.req(req, "nitya.v1.Channels/Exchange")).await.context("handing the server the sign-in")?.into_inner();
     if x.calendars.is_empty() {
         bail!("the account has no calendars");
@@ -755,12 +759,12 @@ async fn main() -> Result<()> {
         Command::Channels(args) if !args.is_empty() => {
             let (cert, _) = current_cert(&mut client, &a.dir, &device).await?;
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
-            let no_browser = match args.as_slice() {
-                ["add", "google"] => false,
-                ["add", "google", "--no-browser"] => true,
+            let (provider, no_browser) = match args.as_slice() {
+                ["add", p @ ("google" | "microsoft")] => (*p, false),
+                ["add", p @ ("google" | "microsoft"), "--no-browser"] => (*p, true),
                 _ => bail!("{USAGE}"),
             };
-            add_google(ChannelsClient::new(channel), &device, &cert, no_browser).await?;
+            add_account(ChannelsClient::new(channel), &device, &cert, provider, no_browser).await?;
         }
         Command::Events(args) => {
             let (cert, body) = current_cert(&mut client, &a.dir, &device).await?;

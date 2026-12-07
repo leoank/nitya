@@ -32,7 +32,8 @@ yet, and the experiments named below test what it rests on.
   mailbox); a driver, an opaque cursor, a sync stage (ADR-0003), synced every minute
   while the owner consents to `tokens` and its class (ADR-0017). Devices' changes wait
   in an outbox and are written first; a Google channel is one calendar, signed in from a
-  node (ADR-0018).
+  node (ADR-0018); a Microsoft one too, synced over a window from a year back to two
+  years ahead (ADR-0019).
 - **Item**: an event (raw iCalendar), a message (raw MIME), a task; provider ids and etags;
   encrypted under its class's data key. The source of truth.
 - **Index**: full text and later vectors over items; derived, versioned by generation,

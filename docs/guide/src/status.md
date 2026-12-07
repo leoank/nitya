@@ -2,7 +2,7 @@
 
 nitya is in **phase 2: calendar sync and tasks**. Phase 1 built the core: the server
 runs on its own machine and a node on the owner's, on a tailnet, with the security
-everything else rests on. Google calendars sync both ways; Microsoft and CalDAV
+everything else rests on. Google and Microsoft calendars sync both ways; CalDAV
 calendars can't be connected yet, and there is no mail and there are no agents.
 Phase 0, the design and its spikes, is done except for one experiment that takes a month.
 
@@ -26,6 +26,10 @@ What runs today ([Using nitya](using/running.md)):
   edited and deleted with `nitya-node events`, written back to Google at once, with what
   Google can't hold and changes that would overwrite one made at Google refused
   ([Channels and sync](using/sync.md#reading-and-changing-events)).
+- **Microsoft calendars, both ways**: Microsoft 365 and Outlook.com accounts, signed in
+  with `nitya-node channels add microsoft`, synced over a window from a year back to two
+  years ahead; events with attendees are read but not written, since Microsoft would
+  invite them ([Channels and sync](using/sync.md#connecting-a-microsoft-account)).
 - **Policies**: Cedar decides every request; your devices act as you, agents only by
   grant ([Who may do what](using/access.md)).
 - **The audit log**: every decision signed and chained, and checked by your devices
@@ -42,5 +46,5 @@ without reading what you did not delegate, provided revocation also rotates the 
 ([[EXP-20261123-bhfzeh]]). Whether the provider tokens last a month on a headless server
 is being measured ([[EXP-20261123-bhfz49]]).
 
-Next: the Microsoft Graph and CalDAV drivers, two-way. The phases are on the
+Next: the CalDAV driver, two-way, then free/busy across all calendars. The phases are on the
 [project page](https://github.com/leoank/nitya/blob/main/notes/README.md).

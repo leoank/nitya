@@ -2,7 +2,8 @@
 //! tailnet (ADR-0011), and the device CA's admin commands.
 //!
 //!   nitya-server --state-dir DIR [--hostname nitya] [--authkey-file FILE] [--port 7300]
-//!                [--ephemeral] [--delegate-key F] [--poll-secs N] [--google-client F]   serve
+//!                [--ephemeral] [--delegate-key F] [--poll-secs N] [--google-client F]
+//!                [--microsoft-client-id ID]   serve
 //!   nitya-server --state-dir DIR enroll-code --account A [--kind node|app|agent] [--minutes 15]
 //!   nitya-server --state-dir DIR devices
 //!   nitya-server --state-dir DIR revoke SERIAL
@@ -17,6 +18,7 @@ mod channels;
 mod devices;
 mod google;
 mod keys;
+mod microsoft;
 mod policy;
 mod sync;
 
@@ -34,7 +36,7 @@ use nitya_tailnet::{AuthKey, Options, Tailnet};
 /// The port nitya's server listens on, on its tailnet identity.
 pub const PORT: u16 = 7300;
 
-const USAGE: &str = "usage: nitya-server --state-dir DIR [--hostname H] [--authkey-file F] [--port P] [--ephemeral] [--delegate-key F] [--poll-secs N] [--google-client F]\n\
+const USAGE: &str = "usage: nitya-server --state-dir DIR [--hostname H] [--authkey-file F] [--port P] [--ephemeral] [--delegate-key F] [--poll-secs N] [--google-client F] [--microsoft-client-id ID]\n\
        nitya-server --state-dir DIR enroll-code --account A [--kind node|app|agent] [--minutes M]\n\
        nitya-server --state-dir DIR devices\n\
        nitya-server --state-dir DIR revoke SERIAL";
@@ -45,7 +47,7 @@ state directory. The admin commands work while the server runs.
 
 Usage:
   nitya-server --state-dir DIR [--hostname H] [--authkey-file F] [--port P] [--ephemeral]
-               [--delegate-key F] [--poll-secs N] [--google-client F]
+               [--delegate-key F] [--poll-secs N] [--google-client F] [--microsoft-client-id ID]
   nitya-server --state-dir DIR enroll-code --account A [--kind node|app|agent] [--minutes M]
   nitya-server --state-dir DIR devices
   nitya-server --state-dir DIR revoke SERIAL
@@ -74,11 +76,15 @@ Options:
                       syncs at once
   --google-client F   Google's Desktop OAuth client, its JSON download (ADR-0009): with
                       it the server syncs Google calendars and nodes sign accounts in
+  --microsoft-client-id ID
+                      the Entra app registration's client id (ADR-0009; a public client,
+                      not a secret): with it the server syncs Microsoft 365 and Outlook.com
+                      calendars and nodes sign accounts in
   --help, --version
 ";
 
 enum Command {
-    Serve { hostname: String, authkey: Option<PathBuf>, port: u16, ephemeral: bool, delegate: Option<PathBuf>, poll: i64, google: Option<PathBuf> },
+    Serve { hostname: String, authkey: Option<PathBuf>, port: u16, ephemeral: bool, delegate: Option<PathBuf>, poll: i64, google: Option<PathBuf>, microsoft: Option<String> },
     EnrollCode { account: String, kind: String, minutes: i64 },
     Devices,
     Revoke(u64),
@@ -89,6 +95,7 @@ fn args() -> Result<Option<(PathBuf, Command)>> {
     let (mut dir, mut hostname, mut authkey, mut port, mut ephemeral) = (None, "nitya".to_string(), None, PORT, false);
     let mut delegate = None;
     let mut google = None;
+    let mut microsoft = None;
     let mut poll = 60;
     let (mut account, mut kind, mut minutes) = (None, "node".to_string(), 15);
     let mut sub: Option<String> = None;
@@ -104,6 +111,7 @@ fn args() -> Result<Option<(PathBuf, Command)>> {
             "--delegate-key" => delegate = Some(PathBuf::from(val()?)),
             "--poll-secs" => poll = val()?.parse().context("--poll-secs")?,
             "--google-client" => google = Some(PathBuf::from(val()?)),
+            "--microsoft-client-id" => microsoft = Some(val()?),
             "--account" => account = Some(val()?),
             "--kind" => kind = val()?,
             "--minutes" => minutes = val()?.parse().context("--minutes")?,
@@ -119,7 +127,7 @@ fn args() -> Result<Option<(PathBuf, Command)>> {
     }
     let dir = dir.with_context(|| format!("--state-dir is required\n{USAGE}"))?;
     let cmd = match sub.as_deref() {
-        None => Command::Serve { hostname, authkey, port, ephemeral, delegate, poll, google },
+        None => Command::Serve { hostname, authkey, port, ephemeral, delegate, poll, google, microsoft },
         Some("enroll-code") => Command::EnrollCode { account: account.context("enroll-code needs --account")?, kind, minutes },
         Some("devices") => Command::Devices,
         _ => Command::Revoke(serial.context("revoke needs a certificate's serial (see `devices`)")?),
@@ -164,11 +172,12 @@ async fn main() -> Result<()> {
             }
             Ok(())
         }
-        Command::Serve { hostname, authkey, port, ephemeral, delegate, poll, google } => {
+        Command::Serve { hostname, authkey, port, ephemeral, delegate, poll, google, microsoft } => {
             let google = match google {
                 Some(p) => Some(Arc::new(google::Google::new(google::OAuthClient::load(&p)?, Arc::new(google::Reqwest(reqwest::Client::new()))))),
                 None => None,
             };
+            let microsoft = microsoft.map(|id| Arc::new(microsoft::Microsoft::new(id, Arc::new(google::Reqwest(reqwest::Client::new())))));
             let tailnet = Tailnet::start(Options {
                 name: "nitya".into(),
                 dir: dir.join("tailnet"),
@@ -191,8 +200,14 @@ async fn main() -> Result<()> {
             let delegate_key = delegate.public();
             let delegate = Arc::new(delegate);
             let mut drivers: std::collections::HashMap<String, Arc<dyn sync::Driver>> = Default::default();
+            let mut accounts: std::collections::HashMap<String, Arc<dyn channels::Account>> = Default::default();
             if let Some(g) = &google {
                 drivers.insert(google::PROVIDER.into(), g.clone());
+                accounts.insert(google::PROVIDER.into(), g.clone());
+            }
+            if let Some(m) = &microsoft {
+                drivers.insert(microsoft::PROVIDER.into(), m.clone());
+                accounts.insert(microsoft::PROVIDER.into(), m.clone());
             }
             let engine = Arc::new(sync::Engine::new(ca.clone(), delegate.clone(), drivers, poll));
             engine.clone().spawn();
@@ -200,7 +215,7 @@ async fn main() -> Result<()> {
                 .add_service(DevicesServer::new(devices::Service { ca: ca.clone() }))
                 .add_service(KeysServer::new(keys::Service { ca: ca.clone(), delegate_key, policy: policy.clone() }))
                 .add_service(AuditServer::new(audit::Service { ca: ca.clone(), policy: policy.clone() }))
-                .add_service(ChannelsServer::new(channels::Service::new(ca, policy, engine, delegate, google)))
+                .add_service(ChannelsServer::new(channels::Service::new(ca, policy, engine, delegate, accounts)))
                 .serve_with_incoming(tailnet.incoming(port)?)
                 .await
                 .context("serving on the tailnet")

@@ -34,6 +34,7 @@ let
     authKeyFile = "/run/agenix/ts";
     delegateKeyFile = "/run/agenix/dk";
     googleClientFile = "/run/agenix/gc";
+    microsoftClientId = "0000-cid";
     hostname = "nitya-test";
     port = 7301;
     pollSeconds = 300;
@@ -70,7 +71,7 @@ let
     test-server-secrets-are-credentials = {
       expr = {
         creds = (svc full).serviceConfig.LoadCredential;
-        cmd = lib.hasSuffix "--hostname nitya-test --port 7301 --poll-secs 300 --authkey-file %d/authkey --delegate-key %d/delegate-key --google-client %d/google-client" (exec full);
+        cmd = lib.hasSuffix "--hostname nitya-test --port 7301 --poll-secs 300 --authkey-file %d/authkey --delegate-key %d/delegate-key --google-client %d/google-client --microsoft-client-id 0000-cid" (exec full);
         # The secrets' own paths never reach the command line.
         hidden = !(lib.hasInfix "/run/agenix" (exec full));
       };
