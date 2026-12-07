@@ -1,0 +1,11 @@
+prediction	claim	held	detail
+1	first round: occurrences, one exception, no master, no cancelled, pages, old series inside window only	False	pages=4 types=['exception', 'occurrence', 'seriesMaster', 'singleInstance'] n=23 old_series_items=14
+5	ImmutableId ids match between delta and GET	True	default_id_differs=False
+2	edits come back: retitle, move, cancel and delete as @removed, create	False	got={e1:False, e22:False, e23:None, e2:True, e25:False} extra=['e3', 'e21', 'e5', 'e24']
+2	the delta link used again at once is empty	True	n=0
+2b	a series edit re-sends its occurrences	None	n=15 of the old series=14 master_listed=True
+2c	an occurrence cancelled alone re-sends its master	True	n=4 removed=[] master_cancelledOccurrences=3
+3	a garbled delta token is answered 410	False	HTTP 400 BadRequest
+4	stale If-Match refused with 412, current accepted	False	stale patch=412 then subject='single c, changed at Microsoft'; stale delete=accepted then 'HTTP 404'; current patch=None
+4b	changeKey changes with each edit	None	etag_has_changeKey=True
+6	each refresh rotates the refresh token; the old one still works once more	True	{"r1_new": true, "r2_new": true, "old_still_works": true}
